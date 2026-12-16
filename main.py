@@ -22,11 +22,16 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
 def validate(path: str) -> None:
+    """Refuse anything the sealed gate would: not a whole PNG, the
+    wrong size, or over 1 MiB. A whole PNG ends with an IEND chunk,
+    so a truncated copy is caught here rather than at grading."""
     size = os.path.getsize(path)
     if not 0 < size <= MAX_BYTES:
         raise SystemExit(f"entry.png is {size} bytes, outside 1..{MAX_BYTES}")
     with open(path, "rb") as f:
         header = f.read(24)
+        f.seek(max(0, size - 12))
+        tail = f.read(12)
     if len(header) < 24 or not header.startswith(PNG_SIGNATURE):
         raise SystemExit("entry.png is not a PNG")
     if header[12:16] != b"IHDR":
@@ -34,6 +39,8 @@ def validate(path: str) -> None:
     width, height = struct.unpack(">II", header[16:24])
     if (width, height) != (1024, 1024):
         raise SystemExit(f"entry.png is {width}x{height}, expected 1024x1024")
+    if b"IEND" not in tail:
+        raise SystemExit("entry.png is truncated: no IEND chunk at the end")
 
 
 def main() -> None:
@@ -44,7 +51,12 @@ def main() -> None:
     os.makedirs(out_dir, exist_ok=True)
     destination = os.path.join(out_dir, "entry.png")
     if os.path.abspath(destination) != os.path.abspath(source):
-        shutil.copyfile(source, destination)
+        # Write beside the target, validate, then rename over it, so
+        # /output never holds a half-written picture.
+        staging = destination + ".tmp"
+        shutil.copyfile(source, staging)
+        validate(staging)
+        os.replace(staging, destination)
     validate(destination)
     print(f"wrote {destination} ({os.path.getsize(destination)} bytes, 1024x1024)")
 
